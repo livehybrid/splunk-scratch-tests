@@ -1,0 +1,17 @@
+name: tcptoken
+on:
+  push:
+    paths: [tcptoken/**, .github/workflows/tcptoken.yml]
+  workflow_dispatch: {}
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Behaviour run
+        run: bash tcptoken/run.sh
+      - name: Results
+        if: always()
+        run: cat results.md >> "$GITHUB_STEP_SUMMARY"; cat results.md
