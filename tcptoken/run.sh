@@ -9,7 +9,7 @@ docker run -d --name rx --hostname rx --network $NET -e SPLUNK_START_ARGS=--acce
   -e SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com -e SPLUNK_PASSWORD=$PW $RX_IMG >/dev/null
 for i in $(seq 1 60); do docker exec rx curl -sk -o /dev/null -w '%{http_code}' -u admin:$PW https://localhost:8089/services/server/info 2>/dev/null | grep -q 200 && break; sleep 10; done
 rest(){ docker exec rx curl -sk -u admin:$PW -o /dev/null -w '%{http_code}' "$@"; }
-log "receiver up: $(docker exec rx /opt/splunk/bin/splunk version 2>/dev/null | tail -1)"
+log "receiver up: $(docker exec -u splunk rx /opt/splunk/bin/splunk version 2>/dev/null | tail -1)"
 log "open splunktcp 9997: $(rest https://localhost:8089/services/data/inputs/tcp/cooked -d name=9997) and 9998: $(rest https://localhost:8089/services/data/inputs/tcp/cooked -d name=9998)"
 
 uf(){ # name port token|"" : a UF monitoring a file it appends to every 2 s
@@ -18,7 +18,7 @@ uf(){ # name port token|"" : a UF monitoring a file it appends to every 2 s
   printf '[monitor:///tmp/ev.log]\nindex = main\nsourcetype = tt\n' > $d/local/inputs.conf
   docker run -d --name $n --hostname $n --network $NET -e SPLUNK_START_ARGS=--accept-license -e SPLUNK_PASSWORD=$PW \
     -v $d:/opt/splunkforwarder/etc/apps/tt_fwd $UF_IMG >/dev/null; }
-count(){ docker exec rx /opt/splunk/bin/splunk search "index=main sourcetype=tt host=$1 earliest=$2 | stats count" -auth admin:$PW -output csv 2>/dev/null | tail -1 | tr -dc 0-9; }
+count(){ docker exec -u splunk rx /opt/splunk/bin/splunk search "index=main sourcetype=tt host=$1 earliest=$2 | stats count" -auth admin:$PW -output csv 2>/dev/null | tail -1 | tr -dc 0-9; }
 feed(){ for n in "$@"; do docker exec -d $n bash -c 'while true; do echo "$(date -u +%FT%T) n=$RANDOM" >> /tmp/ev.log; sleep 2; done'; done; }
 window(){ # label: wait 120 s, then count each UF's events in that window
   local s; s=$(date -u +%s); sleep 120; local e="-$(( $(date -u +%s) - s ))s"
@@ -34,14 +34,14 @@ window "A. receiver has NO token"
 code=$(rest https://localhost:8089/servicesNS/nobody/search/data/inputs/splunktcptoken -d name=t1 -d token=$GOOD)
 log "B. REST POST data/inputs/splunktcptoken -> HTTP $code"
 if [ "$code" != 201 ]; then
-  docker exec rx bash -c "printf '\n[splunktcptoken://t1]\ntoken = $GOOD\n' >> /opt/splunk/etc/system/local/inputs.conf"
-  log "B. wrote the stanza to inputs.conf by hand instead"
+  docker exec -u splunk rx bash -c "printf '\n[splunktcptoken://t1]\ntoken = $GOOD\n' >> /opt/splunk/etc/system/local/inputs.conf" && log "B. wrote the stanza to inputs.conf by hand (as the splunk user)" || log "B. could NOT write inputs.conf"
+  log "B. btool sees: $(docker exec -u splunk rx /opt/splunk/bin/splunk btool inputs list splunktcptoken 2>&1 | grep -E '^\[|^token' | sed 's/token = .*/token = (set)/' | tr '\n' ' ')"
 fi
 window "B1. token added, no reload, no restart"
-log "B2. splunk reload splunktcp: $(docker exec rx /opt/splunk/bin/splunk _internal call /services/data/inputs/tcp/cooked/_reload -auth admin:$PW 2>&1 | head -2 | tr '\n' ' ')"
+log "B2. splunk reload splunktcp: $(docker exec -u splunk rx /opt/splunk/bin/splunk _internal call /services/data/inputs/tcp/cooked/_reload -auth admin:$PW 2>&1 | head -2 | tr '\n' ' ')"
 window "B2. after _reload of tcp/cooked"
-docker exec rx /opt/splunk/bin/splunk restart >/dev/null 2>&1; sleep 30
+log "C. restart: $(docker exec -u splunk rx /opt/splunk/bin/splunk restart 2>&1 | tail -1)"; sleep 30
 window "C. after a receiver restart"
 log "token-related receiver log lines (last 15):"
-docker exec rx grep -iE "token" /opt/splunk/var/log/splunk/splunkd.log | grep -iE "tcp|forward|cooked|invalid|reject|auth" | tail -15 | cut -c1-260 | sed 's/^/    /' | tee -a results.md
+docker exec -u splunk rx grep -iE "token" /opt/splunk/var/log/splunk/splunkd.log | grep -iE "tcp|forward|cooked|invalid|reject|auth" | tail -15 | cut -c1-260 | sed 's/^/    /' | tee -a results.md
 docker rm -f rx uf-good uf-none uf-other uf-wrong >/dev/null 2>&1; docker network rm $NET >/dev/null 2>&1
