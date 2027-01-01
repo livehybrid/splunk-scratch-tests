@@ -24,20 +24,23 @@ printf '[deployment]\npass4SymmKey = $KEY\n' >> /opt/splunk/etc/system/local/ser
 printf '[serverClass:demo]\nwhitelist.0 = demo-*\n[serverClass:demo:app:sender_key]\nrestartSplunkd = 1\nstateOnClient = enabled\n' > /opt/splunk/etc/system/local/serverclass.conf
 /opt/splunk/bin/splunk restart" >/dev/null 2>&1; sleep 20
 log "DS $(docker exec -u splunk ds /opt/splunk/bin/splunk version | tail -1); via proxy without a password: $(docker exec ds curl -sk -o /dev/null -w '%{http_code}' -X POST https://ds.test/services/broker/connect/x/x/0/linux-x86_64/8089/9.1.1/x/universal_forwarder/x)"
-uf(){ # name clientName key targetUri verify
-  local d=$PWD/uf-$1; mkdir -p $d/local; printf '[deployment-client]\nclientName = %s\nphoneHomeIntervalInSecs = 10\n[target-broker:deploymentServer]\ntargetUri = %s\n' $2 $4 > $d/local/deploymentclient.conf
-  : > $d/local/server.conf; [ "$3" = - ] || printf '[deployment]\npass4SymmKey = %s\n' $3 >> $d/local/server.conf
-  [ "$5" = no ] || printf '[sslConfig]\nsslVerifyServerCert = true\nsslVerifyServerName = true\nsslRootCAPath = %s\n' $5 >> $d/local/server.conf
-  chmod -R a+rwX $d; docker run -d --name $1 --hostname $1 --network dp -v $C:/certs:ro -e SPLUNK_START_ARGS=--accept-license -e SPLUNK_PASSWORD=$PW -v $d:/opt/splunkforwarder/etc/apps/dcl splunk/universalforwarder:9.1.1 >/dev/null; }
-uf good demo-a $KEY ds.test:443 no; uf goodurl demo-b $KEY https://ds.test:443 no; uf verify demo-c $KEY ds.test:443 /certs/ca.pem
-uf badca demo-d $KEY ds.test:443 /etc/ssl/certs/ca-certificates.crt; uf nokey demo-e - ds.test:443 no; uf wrongkey demo-f Wrong-Key-123456 ds.test:443 no; uf othername plain-g $KEY ds.test:443 no
-ALL="good goodurl verify badca nokey wrongkey othername"
-show(){ log "== $1"; for n in $ALL; do log "$n: app=$(docker exec $n test -f /opt/splunkforwarder/etc/apps/sender_key/local/outputs.conf && echo yes || echo no) btool_token=$(docker exec -u splunk $n /opt/splunkforwarder/bin/splunk btool outputs list tcpout:homeWWW 2>/dev/null | grep -c token)"; done; }
-sleep 150; show "after 150 s"; sleep 90; show "after 240 s"
-log "proxy codes by call:"; docker logs px 2>&1 | grep -oE '"(GET|POST) /services/[a-z]+/[a-z]+[^"]*" [0-9]+' | sed -E 's#(services/[a-z]+/[a-z]+)[^"]*"#\1"#' | sort | uniq -c | tee -a results.md
-log "who got 200 on connect or phonehome:"; docker logs px 2>&1 | grep -E 'broker/(connect|phonehome)' | grep '" 200' | grep -oE '(demo-[a-f]|plain-g)' | sort | uniq -c | tee -a results.md
-log "clients on the DS: $(docker exec ds curl -sk -u admin:$PW 'https://localhost:8089/services/deployment/server/clients?output_mode=json&count=0' | grep -oE '"clientName":"[^"]*"' | sort -u | tr '\n' ' ')"
-for n in $ALL; do echo "$n log: $(docker exec $n grep -hE 'DC:|DeploymentClient|HttpPubSub|HTTPClient|SSL|X509|phonehome' /opt/splunkforwarder/var/log/splunk/splunkd.log | grep -E 'WARN|ERROR' | tail -2 | cut -c1-260 | tr '\n' '|')" | tee -a results.md; done
-docker exec good sed -E 's/(pass4SymmKey = ).*/\1<shown as stored: changed>/' /opt/splunkforwarder/etc/apps/dcl/local/server.conf >/dev/null 2>&1
-log "client key on disk encrypted after start: $(docker exec good grep -rhq 'pass4SymmKey = \$7' /opt/splunkforwarder/etc/apps/dcl/local/server.conf && echo yes || echo no); deployed token on client disk in clear: $(docker exec good grep -c 11111111-2222 /opt/splunkforwarder/etc/apps/sender_key/local/outputs.conf)"
+# Exact client lines, in system/local, on a forwarder that already has the two deployed apps and is sending. Checks as root.
+docker exec -u splunk ds bash -c "mkdir -p /opt/splunk/etc/deployment-apps/out/default; printf '[tcpout]\ndefaultGroup = homeWWW\n[tcpout:homeWWW]\nserver = ds:9997\n' > /opt/splunk/etc/deployment-apps/out/default/outputs.conf
+printf '[serverClass:demo:app:out]\nrestartSplunkd = 1\nstateOnClient = enabled\n' >> /opt/splunk/etc/system/local/serverclass.conf"
+docker exec ds curl -sk -o /dev/null -u admin:$PW https://localhost:8089/services/data/inputs/tcp/cooked -d name=9997
+docker exec ds curl -sk -o /dev/null -u admin:$PW -X POST https://localhost:8089/services/deployment/server/config/_reload
+X(){ docker exec -u 0 cl bash -c "$1"; }; H=/opt/splunkforwarder
+mkdir -p old/default loc/local; printf '[tcpout]\ndefaultGroup = homeWWW\n[tcpout:homeWWW]\nserver = ds:9997\n' > old/default/outputs.conf; printf '[monitor:///tmp/ev.log]\nindex = main\nsourcetype = tt\n' > loc/local/inputs.conf; chmod -R a+rwX old loc
+docker run -d --name cl --hostname demo-cl --network dp -v $C:/certs:ro -e SPLUNK_START_ARGS=--accept-license -e SPLUNK_PASSWORD=$PW -v $PWD/loc:$H/etc/apps/loc splunk/universalforwarder:9.1.1 >/dev/null
+docker cp old cl:$H/etc/apps/out; X "chown -R splunk: $H/etc/apps/out"
+for i in $(seq 1 40); do X "pgrep -x splunkd" >/dev/null && break; sleep 3; done; sleep 20
+docker exec -d cl bash -c 'i=0; while true; do i=$((i+1)); echo "$(date -u +%FT%T.%3N)Z n=$i" >> /tmp/ev.log; sleep 1; done'
+X "printf '[deployment-client]\nclientName = demo-cl\nsslVerifyServerCert = true\nsslVerifyServerName = true\ncaCertFile = /certs/ca.pem\n\n[target-broker:deploymentServer]\ntargetUri = ds.test:443\n' > $H/etc/system/local/deploymentclient.conf
+printf '\n[deployment]\npass4SymmKey = $KEY\n' >> $H/etc/system/local/server.conf; chown splunk: $H/etc/system/local/*.conf"
+log "client lines added, restart: $(docker restart cl >/dev/null && echo ok)"; sleep 5
+docker exec -d cl bash -c 'i=100000; while true; do i=$((i+1)); echo "$(date -u +%FT%T.%3N)Z n=$i" >> /tmp/ev.log; sleep 1; done'
+for w in 90 90; do sleep $w; log "key app present: $(X "test -f $H/etc/apps/sender_key/local/outputs.conf && echo yes || echo no"); token in running config: $(X "$H/bin/splunk btool outputs list tcpout:homeWWW 2>/dev/null | grep -c ^token"); apps: $(X "ls $H/etc/apps | tr '\n' ' '")"; done
+log "password on client disk: $(X "grep -A3 '^\[deployment\]' $H/etc/system/local/server.conf | grep pass4 | sed -E 's/= (.{3}).*/= \1.../'")"
+log "events since restart (distinct,max-100000): $(docker exec -u splunk ds /opt/splunk/bin/splunk search 'index=main sourcetype=tt n>100000 | eval m=n-100000 | stats dc(n) max(m)' -auth admin:$PW -output csv 2>/dev/null | tail -1)"
+X "grep -hE 'DC:|DeployedApp|DeploymentClient|X509Verify|SSLCommon' $H/var/log/splunk/splunkd.log | grep -vE 'default Cert' | tail -14 | cut -c1-210" | tee -a results.md
 true
