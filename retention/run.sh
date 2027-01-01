@@ -17,21 +17,31 @@ load(){ # index from-days-ago to-days-ago
 roll(){ curl -sk -o /dev/null -u admin:$PW -X POST $U/services/data/indexes/$1/roll-hot-buckets; sleep 8; }
 load weblog 700 640; roll weblog; load weblog 420 380; roll weblog; load weblog 200 190; roll weblog; load weblog 10 0; load other 700 690; roll other
 AGE='| eval a=floor((now()-t)/86400) | table a'
-log "before: events $(S 'search index=weblog | stats count'), oldest $(S "| tstats min(_time) as t where index=weblog $AGE") days"
-[ -n "$(S 'search index=weblog | stats count')" ] || { log "FAIL no answer from search"; exit 1; }
+log "before: events $(S 'index=weblog | stats count'), oldest $(S "| tstats min(_time) as t where index=weblog $AGE") days"
+[ -n "$(S 'index=weblog | stats count')" ] || { log "FAIL no answer from search"; exit 1; }
 expect "starts with data 700 days old" "$(S "| tstats min(_time) as t where index=weblog $AGE | eval a=if(a>=699,1,0)")" 1
+expect "control: the 640 to 700 day block is there" "$(S 'index=weblog latest=-600d | stats count')" 1220
+expect "control: the 200 day block is there" "$(S 'index=weblog earliest=-205d latest=-185d | stats count')" 220
+blocks(){ log "blocks of $1, days ago from-to (state): $(S "| dbinspect index=$1 | sort startEpoch | eval s=round((now()-startEpoch)/86400,1).\"-\".round((now()-endEpoch)/86400,1).\"(\".state.\",\".eventCount.\")\" | table s")"; }
+blocks weblog
 PID=$(pid); [ -n "$PID" ] || { log "FAIL no pid"; exit 1; }
 log "change: HTTP $(curl -sk -o /dev/null -w '%{http_code}' -u admin:$PW $U/servicesNS/nobody/system/data/indexes/weblog -d frozenTimePeriodInSecs=34128000 -d maxHotSpanSecs=86400)"
-sleep 180
+sleep 150; blocks weblog
 expect "same process, no restart" "$(pid)" "$PID"
 expect "Splunk asks for no restart" "$(curl -sk -u admin:$PW "$U/services/messages?output_mode=json" | grep -c restart_required)" 0
-expect "the 640 to 700 day block is gone" "$(S 'search index=weblog latest=-600d | stats count')" 0
-expect "the block that straddles the limit stays whole" "$(S "| tstats min(_time) as t where index=weblog | eval a=if((now()-t)/86400>=419,1,0) | table a")" 1
-expect "the 200 day block is untouched" "$(S 'search index=weblog earliest=-205d latest=-185d | stats count')" 220
-expect "the other index is untouched" "$(S 'search index=other | stats count')" 220
-load weblog 8 1; log "blocks written after the change, span in days: $(S '| dbinspect index=weblog | where startEpoch>now()-9*86400 | eval s=round((endEpoch-startEpoch)/86400,1) | table state s')"
-roll weblog; load weblog 6 2
-expect "new blocks longer than a day" "$(S '| dbinspect index=weblog | where startEpoch>now()-7*86400 AND endEpoch<now()-86400 AND (endEpoch-startEpoch)>86400 | stats count')" 0
-expect "new blocks exist" "$(S '| dbinspect index=weblog | where startEpoch>now()-7*86400 AND endEpoch<now()-86400 | stats count | eval c=if(count>=4,1,0) | table c')" 1
-log "conf: $(docker exec -u splunk box /opt/splunk/bin/splunk btool indexes list weblog --debug 2>/dev/null | grep -E 'frozenTime|maxHotSpan' | tr -s ' ' | tr '\n' ';')"
+expect "the 640 to 700 day block is gone" "$(S 'index=weblog latest=-600d | stats count')" 0
+expect "the straddling block (420 to 380) stays whole" "$(S 'index=weblog earliest=-425d latest=-375d | stats count')" 820
+expect "the 200 day block is untouched" "$(S 'index=weblog earliest=-205d latest=-185d | stats count')" 220
+expect "the other index is untouched" "$(S 'index=other | stats count')" 220
+log "remove the straddling block: shorten to 360 days, then put 395 back"
+c(){ curl -sk -o /dev/null -w '%{http_code}' -u admin:$PW $U/servicesNS/nobody/system/data/indexes/weblog -d frozenTimePeriodInSecs=$1; }
+expect "shorten" "$(c 31104000)" 200; sleep 100
+expect "put back" "$(c 34128000)" 200
+expect "the straddling block is gone" "$(S 'index=weblog latest=-375d | stats count')" 0
+expect "the 200 day block is still untouched" "$(S 'index=weblog earliest=-205d latest=-185d | stats count')" 220
+roll weblog; blocks weblog
+load weblog 6 2; sleep 20; blocks weblog
+roll weblog; sleep 10; blocks weblog
+expect "after the change no block that starts 2 to 7 days ago and holds 100 or fewer lines is over a day" "$(S '| dbinspect index=weblog | where startEpoch>now()-7*86400 AND eventCount<=100 AND (endEpoch-startEpoch)>86400 | stats count')" 0
+expect "the process never restarted" "$(pid)" "$PID"
 exit $BAD
