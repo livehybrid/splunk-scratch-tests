@@ -30,6 +30,7 @@ B=$(X 'for d in /opt/splunk/var/lib/splunk/weblog/db/db_*; do IFS=_ read -r _ l 
 docker cp bsplit/split.sh box:/tmp/split.sh; docker exec -u 0 box chmod 755 /tmp/split.sh; X 'mkdir -p /opt/splunk/var/hold'
 X "/tmp/split.sh weblog $B /opt/splunk/var/hold" 2>&1 | tee -a results.md; X 'tail -5 /opt/splunk/var/hold/work-*/log; ls /opt/splunk/var/hold/work-*/ | head -40; ls /opt/splunk/var/hold/work-*/b* | head -20; head -3 $(ls /opt/splunk/var/hold/work-*/*.csv | head -1)'
 expect "nothing changed yet" "$(sum)" "$A"
+X "test -e /opt/splunk/var/hold/work-$(basename "$B")/complete" || { log "FAIL the split did not complete: not swapping"; exit 1; }
 log "swap"; X "mv $B /opt/splunk/var/hold/ && while read -r a b; do mv \$a \$b; done < /opt/splunk/var/hold/work-$(basename "$B")/moves"
 log "rebuild: HTTP $(curl -sk -o /dev/null -w '%{http_code}' -u admin:$PW -X POST $U/services/data/indexes/weblog/rebuild-metadata-and-manifests)"; sleep 45; blocks
 expect "every line identical after the swap" "$(sum)" "$A"; expect "index times kept" "$(idx)" "$I"
