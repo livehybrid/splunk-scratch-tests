@@ -1,0 +1,17 @@
+name: dskit
+on:
+  push:
+    paths: [dskit/**, .github/workflows/dskit.yml]
+  workflow_dispatch: {}
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Behaviour run
+        run: bash dskit/run.sh
+      - name: Results
+        if: always()
+        run: cat results.md >> "$GITHUB_STEP_SUMMARY"; cat results.md
