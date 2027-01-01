@@ -1,0 +1,17 @@
+name: depkey
+on:
+  push:
+    paths: [depkey/**, .github/workflows/depkey.yml]
+  workflow_dispatch: {}
+permissions: {contents: read}
+jobs:
+  run:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Behaviour run
+        run: bash depkey/run.sh
+      - name: Results
+        if: always()
+        run: cat results.md >> "$GITHUB_STEP_SUMMARY"; cat results.md
