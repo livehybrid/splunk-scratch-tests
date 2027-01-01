@@ -1,0 +1,22 @@
+name: sokapp
+on:
+  push:
+    paths: ['sokapp/**', '.github/workflows/sokapp.yml']
+permissions:
+  contents: read
+jobs:
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        shape: [sh, shc]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: df -h / | tail -1
+      - uses: hashicorp/setup-terraform@v3
+        with: {terraform_wrapper: false}
+      - run: bash sokapp/run.sh ${{ matrix.shape }}
+      - if: always()
+        run: cat results.md || true
