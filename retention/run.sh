@@ -4,6 +4,7 @@ set -uo pipefail
 PW=Scratch-Pass-1; U=https://localhost:8089; : > results.md; BAD=0
 log(){ echo "[$(date -u +%H:%M:%S)] $*" | tee -a results.md; }
 expect(){ if [ "$2" = "$3" ]; then log "PASS $1 ($2)"; else log "FAIL $1: wanted '$3', got '$2'"; BAD=1; fi; }
+for i in 1 2 3 4 5 6; do docker pull -q splunk/splunk:10.9.0 && break; sleep 20; done
 docker run -d --name s --hostname s -p 8089:8089 -e SPLUNK_START_ARGS=--accept-license -e SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com -e SPLUNK_PASSWORD=$PW splunk/splunk:10.9.0 >/dev/null
 up(){ for i in $(seq 1 90); do [ "$(docker inspect -f '{{.State.Health.Status}}' s)" = healthy ] && [ "$(curl -sk -o /dev/null -w '%{http_code}' -u admin:$PW $U/services/server/info)" = 200 ] && return; sleep 5; done; log "FAIL Splunk is not up"; docker ps -a; docker logs --tail 30 s; exit 1; }
 up
