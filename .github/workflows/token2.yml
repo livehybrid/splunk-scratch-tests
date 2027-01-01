@@ -1,17 +1,17 @@
-name: mtls
+name: token2
 on:
   push:
-    paths: [mtls/**, .github/workflows/mtls.yml]
+    paths: [token2/**, .github/workflows/token2.yml]
   workflow_dispatch: {}
 permissions: {contents: read}
 jobs:
   run:
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Behaviour run
-        run: bash mtls/run.sh
+        run: bash token2/run.sh
       - name: Results
         if: always()
         run: cat results.md >> "$GITHUB_STEP_SUMMARY"; cat results.md
