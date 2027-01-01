@@ -6,10 +6,11 @@ Secrets come in on standard input only and are never printed. Nothing here resta
   deploy-password  < value   set [deployment] pass4SymmKey (nothing else changes)
   key-app          < value   put the sender key in its own app and give it to the class
   key-app-undo               take that app out of the class (clients then remove it)
-  key-on           < value   require the key on splunktcp, watch, and undo if a sender drops
+  key-on           < value   require the key on splunktcp, but only once every sender has the key app; watch; undo if one drops
   key-off                    stop requiring it
 Sign-in: SPLUNK_URL, SPLUNK_USERNAME, SPLUNK_PASSWORD from the environment.
-Settings: KIT_CLASS, KIT_APP, KIT_GROUP, KIT_INDEX, KIT_MIN_HOSTS, KIT_DEPLOY_DIR, KIT_WRITE (prefix for file writes).
+Settings: KIT_CLASS, KIT_APP, KIT_GROUP, KIT_INDEX, KIT_MIN_HOSTS, KIT_DEPLOY_DIR, KIT_WRITE (prefix for file writes),
+KIT_KEY_ELSEWHERE (senders that hold the key without the app, comma separated).
 """
 import base64
 import json
@@ -25,8 +26,8 @@ import urllib.request
 from os import getenv as E
 
 URL = E("SPLUNK_URL", "https://localhost:8089")
-CLASS, APP = E("KIT_CLASS", "demo"), E("KIT_APP", "demo_sender_key")
-GROUP, INDEX = E("KIT_GROUP", "homeWWW"), E("KIT_INDEX", "demo")
+CLASS, APP = E("KIT_CLASS", "technistore"), E("KIT_APP", "technistore_9997_key")
+GROUP, INDEX = E("KIT_GROUP", "homeWWW"), E("KIT_INDEX", "technistore")
 MIN = int(E("KIT_MIN_HOSTS", "2"))
 DIR = E("KIT_DEPLOY_DIR", "/opt/splunk/etc/deployment-apps")
 WRITE = shlex.split(E("KIT_WRITE", "sudo -n -u splunk"))
@@ -86,8 +87,22 @@ def status():
     c, t = call("/services/deployment/server/clients?count=0")
     for e in json.loads(t)["entry"] if c == 200 else []:
         k = e["content"]
-        print("client:", k.get("clientName"), k.get("hostname"), "last check-in",
+        print("client:", k.get("clientName"), k.get("hostname"), "key app:", clients().get(k.get("hostname")), "last check-in",
               int(time.time() - float(k.get("lastPhoneHomeTime", 0))), "s ago")
+
+
+def clients():
+    """host -> does the deployment server say this client installed the key app"""
+    c, t = call("/services/deployment/server/clients?count=0")
+    if c != 200:
+        sys.exit(f"stopped: could not read the deployment clients (HTTP {c})")
+    out = {}
+    for e in json.loads(t)["entry"]:
+        k = e["content"]
+        a = (k.get("applications") or {}).get(APP) or {}
+        fresh = time.time() - float(k.get("lastPhoneHomeTime", 0)) < 900
+        out[k.get("hostname")] = fresh and a.get("action") == "Install" and a.get("result") == "Ok"
+    return out
 
 
 def reload_ds():
@@ -96,7 +111,10 @@ def reload_ds():
 
 def deploy_password():
     v = secret()
-    need(call("/servicesNS/nobody/system/configs/conf-server/deployment", {"pass4SymmKey": v})[0], "set [deployment] password")
+    c, _ = call("/servicesNS/nobody/system/configs/conf-server/deployment", {"pass4SymmKey": v})
+    if c == 404:   # a server that never had the section
+        c, _ = call("/servicesNS/nobody/system/configs/conf-server", {"name": "deployment", "pass4SymmKey": v})
+    need(c, "set [deployment] password")
     reload_ds()
 
 
@@ -139,6 +157,12 @@ def key_on():
     print("sending before:", before, flush=True)
     if len(before) < MIN:
         sys.exit(f"stopped: fewer than {MIN} hosts are sending, so a drop could not be seen")
+    have = clients()
+    without = sorted(h for h in before if not have.get(h))
+    print("senders with the key app:", sorted(h for h in before if have.get(h)), "without:", without or "none", flush=True)
+    if without and E("KIT_KEY_ELSEWHERE", "") != ",".join(without):
+        sys.exit("stopped: these senders would be refused and lose events. If they hold the key another way, set "
+                 f"KIT_KEY_ELSEWHERE={','.join(without)}")
     need(call(TOK, {"name": APP, "token": v})[0], "key required")
     time.sleep(30)
     for n in range(3):
